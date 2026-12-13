@@ -244,6 +244,7 @@ class MusicService :
     MediaLibraryService(),
     KoinComponent {
     companion object {
+        private const val TASTE_HISTORY_LIMIT = 2000
         private val playbackPersistenceWriter =
             PlaybackPersistenceWriter(
                 writePosition = { Settings.shared.persistentPlaybackPosition = it },
@@ -452,6 +453,7 @@ class MusicService :
                 },
                 onVideoSelected = { song -> videoMode.selectVideoForQueue(song) },
                 castState = { castManager.state.value },
+                recentPlays = { database.latestEvents(TASTE_HISTORY_LIMIT) },
             )
         transitions =
             AndroidQueueTransitions(

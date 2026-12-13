@@ -98,6 +98,10 @@ interface HistoryDao {
     fun events(): Flow<List<EventWithSong>>
 
     @Transaction
+    @Query("SELECT * FROM event ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun latestEvents(limit: Int): List<EventWithSong>
+
+    @Transaction
     @Query("SELECT * FROM event WHERE id IN (:ids)")
     suspend fun historyEventsById(ids: List<Long>): List<EventWithSong>
 

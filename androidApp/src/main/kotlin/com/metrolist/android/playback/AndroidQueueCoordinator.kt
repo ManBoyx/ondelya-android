@@ -11,12 +11,17 @@ import com.metrolist.shared.api.PlaylistPage
 import com.metrolist.shared.api.shouldLoadPlaylistPage
 import com.metrolist.shared.cast.CastState
 import com.metrolist.shared.cast.forQueueEntry
+import com.metrolist.shared.db.entities.EventWithSong
+import com.metrolist.shared.db.entities.knownPlayTimeMs
 import com.metrolist.shared.deviceconnect.DcPlaybackAction
 import com.metrolist.shared.deviceconnect.DcPlaybackCommand
+import com.metrolist.shared.model.ListeningTaste
 import com.metrolist.shared.model.RadioQueueChip
 import com.metrolist.shared.model.RadioQueuePage
 import com.metrolist.shared.model.RadioRecommendationHistory
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.model.TastePlay
+import com.metrolist.shared.model.blendRadios
 import com.metrolist.shared.model.buildRadioQueueRecommendations
 import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isVideoSong
@@ -34,6 +39,9 @@ import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,9 +57,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
 import org.jetbrains.compose.resources.getString
 import timber.log.Timber
-import java.util.concurrent.atomic.AtomicInteger
 
 internal class AndroidQueueCoordinator(
     private val context: Context,
@@ -63,6 +73,7 @@ internal class AndroidQueueCoordinator(
     private val onSessionReset: () -> Unit,
     private val onVideoSelected: (SongItem) -> Unit = {},
     private val castState: () -> CastState = { CastState() },
+    private val recentPlays: suspend () -> List<EventWithSong> = { emptyList() },
 ) {
     companion object {
         private const val TAG = "MusicService"
@@ -656,9 +667,11 @@ internal class AndroidQueueCoordinator(
             currentQueue
                 .filterIndexed { index, _ -> index !in generatedIndexSet }
                 .mapTo(linkedSetOf(), SongItem::id)
+        val taste = listeningTaste()
+        if (!isCurrent()) return false
         val rawAdditions =
             buildRadioQueueRecommendations(
-                songs = page.songs,
+                songs = taste.arrange(page.songs),
                 queuedSongIds = retainedIds,
                 generatedQueueSourceTitle = generatedQueueSourceTitle,
                 isBlocked = { song -> isSongBlocked(song.id) },
@@ -899,11 +912,15 @@ internal class AndroidQueueCoordinator(
                 !AndroidDeviceConnect.manager.remote.isFollowing && !AndroidListenTogetherManager.isGuestPlaybackLocked
         } ?: return false
 
+        val taste = listeningTaste()
+        val liked = favoriteRadio(taste, seedSongId)
+        if (sessionId != queueSessionId || repeatMode.value != Player.REPEAT_MODE_OFF) return false
+
         val currentQueue = player.songQueue.value
         val retainedIds = currentQueue.mapTo(linkedSetOf(), SongItem::id)
         val rawAdditions =
             buildRadioQueueRecommendations(
-                songs = page.songs,
+                songs = taste.arrange(blendRadios(page.songs, liked)),
                 queuedSongIds = retainedIds,
                 generatedQueueSourceTitle = QUEUE_SOURCE_RECOMMENDED,
                 isBlocked = { song -> isSongBlocked(song.id) },
@@ -932,6 +949,50 @@ internal class AndroidQueueCoordinator(
         onSave()
 
         return true
+    }
+
+    /** What the history says the listener likes. An unreadable history leaves the order alone. */
+    private suspend fun listeningTaste(): ListeningTaste =
+        try {
+            withContext(Dispatchers.IO) {
+                val zone = TimeZone.currentSystemDefault()
+                val now = Clock.System.now()
+                val hour = now.toLocalDateTime(zone).hour
+                ListeningTaste(
+                    recentPlays().map { play ->
+                        val apart = abs(play.event.timestamp.hour - hour)
+                        TastePlay(
+                            songId = play.event.songId,
+                            artists = play.song.artists.map { it.name },
+                            ageDays = (now - play.event.timestamp.toInstant(zone)).inWholeHours / 24.0,
+                            hoursApart = minOf(apart, 24 - apart),
+                            playTimeMs = play.event.knownPlayTimeMs,
+                            durationSec = play.song.song.duration,
+                        )
+                    },
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).w("Failed to read the history type=%s", e::class.simpleName)
+            ListeningTaste(emptyList())
+        }
+
+    /** A few songs from the radio of one of the listener's favorites, to mix into suggestions. */
+    private suspend fun favoriteRadio(
+        taste: ListeningTaste,
+        seedSongId: String,
+    ): List<SongItem> {
+        val favorite = taste.favorites.filter { it != seedSongId }.randomOrNull() ?: return emptyList()
+        return try {
+            withContext(Dispatchers.IO) { GlobalYouTubeRepository.instance.startRadioQueue(favorite) }.songs
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).w("Failed to mix in a favorite type=%s", e::class.simpleName)
+            emptyList()
+        }
     }
 
     fun tryStartPreloadedNextAtEof(completedPlaybackInstanceId: Long): Boolean {
