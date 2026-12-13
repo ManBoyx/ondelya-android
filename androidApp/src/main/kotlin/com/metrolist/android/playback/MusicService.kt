@@ -453,7 +453,7 @@ class MusicService :
                 },
                 onVideoSelected = { song -> videoMode.selectVideoForQueue(song) },
                 castState = { castManager.state.value },
-                recentPlays = { database.latestEvents(TASTE_HISTORY_LIMIT) },
+                recentPlays = { database.dao().latestEvents(TASTE_HISTORY_LIMIT) },
             )
         transitions =
             AndroidQueueTransitions(
