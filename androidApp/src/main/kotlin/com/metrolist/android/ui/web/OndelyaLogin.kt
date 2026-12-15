@@ -79,9 +79,59 @@ fun OndelyaLogin(
     var busy by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf<WebView?>(null) }
     var message by remember { mutableStateOf(if (mode == "spotify") "Connecte-toi à Spotify" else if (mode == "deezer") "Connecte-toi à Deezer" else "Connecte-toi avec ton compte Google") }
-    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val appContext = context.applicationContext
+    var progress by remember { mutableStateOf(0) }
+    var blank by remember { mutableStateOf(false) }
+    var browser by remember { mutableStateOf(false) }
 
     BackHandler { onDone(false) }
+
+    // Le mode navigateur s'arrête avec cet écran.
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (mode == "spotify") Platforms.spotifyBrowserStop() } }
+
+    // Spotify, secours : si la page reste vide (WebView trop ancienne, page bloquée), la connexion
+    // passe par le navigateur du téléphone.
+    fun openBrowser() {
+        if (browser) return
+        browser = true
+        blank = false
+        message = "Connecte-toi dans le navigateur, puis reviens ici"
+        val url = Platforms.spotifyUrl(appContext)
+        runCatching {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            browser = false
+            message = "Aucun navigateur trouvé sur ce téléphone"
+            return
+        }
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val result = runCatching { Platforms.spotifyBrowserWait(appContext) }.getOrDefault(false)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                when (result) {
+                    null -> browser = false
+                    true -> onDone(true)
+                    false -> {
+                        browser = false
+                        message = "Spotify n'a pas accepté la connexion, réessaie"
+                    }
+                }
+            }
+        }
+    }
+
+    // Vérifie que la page Spotify affiche bien quelque chose ; sinon, propose le navigateur.
+    if (mode == "spotify") {
+        androidx.compose.runtime.LaunchedEffect(view) {
+            val web = view ?: return@LaunchedEffect
+            delay(12_000)
+            val shown = web.run("(function(){return document.body?document.body.innerText.trim().length:0})()")?.toIntOrNull() ?: 0
+            if (shown == 0 && !browser && !busy) {
+                blank = true
+                message = "La page Spotify ne s'affiche pas"
+            }
+        }
+    }
 
     // Cherche la session jusqu'à ce que la page ait publié sa configuration, puis l'enregistre.
     // Deezer : le cookie arl apparaît dès que la connexion est faite.
@@ -165,8 +215,26 @@ fun OndelyaLogin(
         ) {
             Text(message, color = ComposeColor(0xFFFAFAFA), modifier = Modifier.padding(start = 8.dp))
             Row {
+                if (mode == "spotify") TextButton(onClick = { openBrowser() }, enabled = !busy && !browser) { Text("Navigateur", color = ComposeColor(0xFFFAFAFA)) }
                 if (mode != "spotify") TextButton(onClick = { if (mode == "deezer") finishDeezer(true) else view?.let(::finish) }, enabled = !busy) { Text("Terminé", color = ComposeColor(0xFFFAFAFA)) }
                 TextButton(onClick = { onDone(false) }) { Text("Annuler", color = ComposeColor(0xFFFAFAFA)) }
+            }
+        }
+        if (progress in 0..99 && !browser) {
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier.fillMaxWidth(),
+                color = ComposeColor(0xFF1DB954),
+            )
+        }
+        if (blank || browser) {
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (browser) "La page de Spotify est ouverte dans ton navigateur. Connecte-toi, puis reviens dans Ondelya : la connexion se termine toute seule."
+                    else "Ton téléphone n'arrive pas à afficher la page de Spotify ici. Connecte-toi plutôt dans ton navigateur.",
+                    color = ComposeColor(0xFFB3A79E),
+                )
+                if (!browser) TextButton(onClick = { openBrowser() }) { Text("Ouvrir dans le navigateur", color = ComposeColor(0xFF1DB954)) }
             }
         }
         AndroidView(
@@ -181,6 +249,15 @@ fun OndelyaLogin(
                     settings.setSupportMultipleWindows(false)
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
                     settings.userAgentString = WebSettings.getDefaultUserAgent(ctx)
+                    webChromeClient =
+                        object : android.webkit.WebChromeClient() {
+                            override fun onProgressChanged(
+                                web: WebView,
+                                newProgress: Int,
+                            ) {
+                                progress = newProgress
+                            }
+                        }
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     webViewClient =
@@ -204,6 +281,17 @@ fun OndelyaLogin(
                                     return true
                                 }
                                 return false
+                            }
+
+                            override fun onReceivedError(
+                                web: WebView,
+                                request: android.webkit.WebResourceRequest,
+                                error: android.webkit.WebResourceError,
+                            ) {
+                                if (mode == "spotify" && request.isForMainFrame && !browser) {
+                                    blank = true
+                                    message = "La page Spotify n'a pas pu s'ouvrir"
+                                }
                             }
 
                             override fun onPageFinished(

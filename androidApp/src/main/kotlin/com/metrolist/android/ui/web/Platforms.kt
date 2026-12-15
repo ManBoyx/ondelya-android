@@ -174,6 +174,58 @@ object Platforms {
     @Volatile
     var spotifyPending: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
 
+    /** Le serveur de retour du mode navigateur, fermé avant d'en ouvrir un autre. */
+    @Volatile
+    private var spotifyServer: java.net.ServerSocket? = null
+
+    /**
+     * Secours quand la page Spotify ne s'affiche pas dans l'appli : la connexion se fait dans le
+     * navigateur, qui revient sur [SPOTIFY_REDIRECT]. Si Android a gelé l'appli entre-temps, la
+     * demande du navigateur attend dans la file du port et se termine dès qu'on revient dans
+     * Ondelya. Bloquant : à appeler hors du fil principal. Renvoie null si annulé.
+     */
+    fun spotifyBrowserWait(context: Context): Boolean? {
+        spotifyServer?.let { runCatching { it.close() } }
+        val server =
+            java.net.ServerSocket().apply {
+                reuseAddress = true
+                soTimeout = 10 * 60_000
+                bind(java.net.InetSocketAddress(java.net.InetAddress.getByName("127.0.0.1"), 8989), 4)
+            }
+        spotifyServer = server
+        try {
+            while (true) {
+                val client = try { server.accept() } catch (_: java.io.IOException) { return null }
+                client.use { socket ->
+                    socket.soTimeout = 10_000
+                    val line = runCatching { socket.getInputStream().bufferedReader().readLine() }.getOrNull().orEmpty()
+                    val target = line.substringAfter(" ").substringBefore(" ")
+                    val code = android.net.Uri.parse("http://127.0.0.1$target").getQueryParameter("code")
+                    val text = if (code != null) "Connexion réussie. Tu peux revenir à Ondelya." else "Connexion annulée."
+                    val page = "<html><head><meta charset=utf-8><meta name=viewport content='width=device-width'></head><body style='background:#070707;color:#fafafa;font-family:sans-serif;text-align:center;padding:60px 20px'><h2>Ondelya</h2><p>$text</p></body></html>"
+                    val bytes = page.toByteArray()
+                    runCatching {
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write(bytes)
+                            flush()
+                        }
+                    }
+                    if (target.startsWith("/login")) return code != null && spotifyFinish(context, code)
+                }
+            }
+        } finally {
+            runCatching { server.close() }
+            if (spotifyServer === server) spotifyServer = null
+        }
+    }
+
+    /** Arrête d'attendre le retour du navigateur. */
+    fun spotifyBrowserStop() {
+        spotifyServer?.let { runCatching { it.close() } }
+        spotifyServer = null
+    }
+
     fun spotifyFinish(
         context: Context,
         code: String,
