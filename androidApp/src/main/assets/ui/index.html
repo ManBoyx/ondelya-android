@@ -637,7 +637,7 @@ let platTick=0;
 function afterConnect(name){toast(name+' connecté · récupération des playlists…');dir='push';stack=[{v:'home'},{v:'library'}];render();avatar()}
 async function platTap(id){const P=await native('plat');delete platCache[id];
  if(P[id]&&P[id].on){go('plat',{p:id});return}
- if(id==='spotify'){toast('Termine la connexion dans le navigateur, puis reviens ici');native('login',{p:'spotify'}).then(r=>{if(r.ok)afterConnect('Spotify');else toast(r.error||'Connexion Spotify annulée')});return}
+ if(id==='spotify'){native('login',{p:'spotify'}).then(r=>{if(r.ok)afterConnect('Spotify');else toast(r.error||'Connexion Spotify annulée')});return}
  if(id==='deezer'){toast('Connecte-toi à Deezer, puis touche Terminé si besoin');native('login',{p:'deezer'});
   const me=++platTick;const t0=Date.now();
   while(platTick===me&&Date.now()-t0<240000){await new Promise(f=>setTimeout(f,2500));const q=await native('plat');if(q.deezer&&q.deezer.on){afterConnect('Deezer');return}}

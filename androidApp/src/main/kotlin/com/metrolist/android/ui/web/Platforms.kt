@@ -126,34 +126,14 @@ object Platforms {
             )
     }
 
-    /** Écoute le retour de Spotify sur 127.0.0.1:8989, la même adresse que sur Windows. */
-    fun spotifyListen(): java.net.ServerSocket =
-        java.net.ServerSocket(8989, 1, java.net.InetAddress.getByName("127.0.0.1")).also { it.soTimeout = 240_000 }
-
-    /** Attend que Spotify renvoie la personne, puis termine la connexion. */
-    fun spotifyAccept(
-        context: Context,
-        server: java.net.ServerSocket,
-    ): Boolean {
-        server.use {
-            while (true) {
-                val client = it.accept()
-                client.use { socket ->
-                    val line = socket.getInputStream().bufferedReader().readLine().orEmpty()
-                    val target = line.substringAfter(" ").substringBefore(" ")
-                    val code = android.net.Uri.parse("http://127.0.0.1$target").getQueryParameter("code")
-                    val page = "<html><head><meta name=viewport content='width=device-width'></head><body style='background:#070707;color:#fafafa;font-family:sans-serif;text-align:center;padding:60px 20px'><h2>Ondelya</h2><p>${if (code != null) "Connexion réussie. Tu peux revenir à Ondelya." else "Connexion annulée."}</p></body></html>"
-                    val bytes = page.toByteArray()
-                    socket.getOutputStream().apply {
-                        write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                        write(bytes)
-                        flush()
-                    }
-                    if (target.startsWith("/login")) return code != null && spotifyFinish(context, code)
-                }
-            }
-        }
-    }
+    /**
+     * La connexion Spotify en cours : la page de connexion de Spotify s'ouvre dans l'appli
+     * (OndelyaLogin), qui intercepte le retour sur [SPOTIFY_REDIRECT] et complète ce résultat.
+     * Aucun navigateur externe ni serveur local : rien ne se perd quand Android met l'appli en
+     * arrière-plan, et YouTube Music n'a pas besoin d'être connecté.
+     */
+    @Volatile
+    var spotifyPending: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
 
     fun spotifyFinish(
         context: Context,

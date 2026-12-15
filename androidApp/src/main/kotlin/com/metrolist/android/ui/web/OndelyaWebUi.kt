@@ -542,17 +542,13 @@ private class OndelyaBridge(
 
             "login" -> {
                 if (args.optString("p") == "spotify") {
-                    val context = view.context.applicationContext
-                    val server = Platforms.spotifyListen()
-                    val open = Intent(Intent.ACTION_VIEW, Platforms.spotifyUrl(context).toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(open)
-                    val ok = runCatching { Platforms.spotifyAccept(context, server) }.getOrDefault(false)
-                    runCatching {
-                        context.startActivity(
-                            Intent(context, com.metrolist.android.MainActivity::class.java)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                        )
-                    }
+                    // La page de Spotify s'ouvre dans l'appli ; on attend qu'elle se ferme.
+                    val pending = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                    Platforms.spotifyPending?.complete(false)
+                    Platforms.spotifyPending = pending
+                    view.post { onLogin("spotify") }
+                    val ok = kotlinx.coroutines.withTimeoutOrNull(10 * 60_000L) { pending.await() } ?: false
+                    if (Platforms.spotifyPending === pending) Platforms.spotifyPending = null
                     JSONObject().put("ok", ok)
                 } else {
                     view.post { onLogin(args.optString("p", "ytm")) }
