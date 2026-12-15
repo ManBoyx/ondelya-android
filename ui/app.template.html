@@ -622,7 +622,7 @@ document.addEventListener('click',e=>{const t=e.target.closest('#uinst,#uretry,#
  updDismissed=(t.dataset.k||updDismissed);if(!window.__whats)sheet(false)});
 (async()=>{if(!HAS)return;const a=await native('about');const seen=localStorage.getItem('seen');if(a.version&&seen&&seen!==a.version){const w=await native('whatsnew');if(w.notes){window.__whats=true;$('#uh').textContent=`Nouveautés de la ${w.version||a.version}`;$('#un').textContent=notes(w.notes);$('#un').style.display='block';$('#ub').style.display='none';$('#ubt').innerHTML=`<div class="play b" id="wclose">C'est noté</div>`;sheet(true)}}
  if(a.version)localStorage.setItem('seen',a.version)})();
-async function avatar(){const a=await native('account');const b=$('#acct');if(a.signedIn&&a.img){b.classList.add('photo');b.style.backgroundImage=`url('${a.img}')`}else{b.classList.remove('photo');b.style.backgroundImage=''}return a}
+async function avatar(){const a=await native('account');const b=$('#acct');if(a.img){b.classList.add('photo');b.style.backgroundImage=`url('${a.img}')`}else{b.classList.remove('photo');b.style.backgroundImage=''}return a}
 function avatarSoon(){[0,2500,7000,15000].forEach(t=>setTimeout(avatar,t))}
 window.__login=ok=>{if(ok){toast('Connecté');dir='fade';stack=[{v:'home'}];render();avatarSoon()}};
 setTimeout(avatarSoon,600);

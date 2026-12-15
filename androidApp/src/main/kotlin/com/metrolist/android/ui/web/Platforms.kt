@@ -94,9 +94,48 @@ object Platforms {
         val p = prefs(context)
         val out = JSONObject()
         for (id in listOf("spotify", "tidal", "deezer", "subsonic", "jellyfin")) {
-            out.put(id, JSONObject().put("on", p.contains("$id.token")).put("who", p.getString("$id.who", "") ?: ""))
+            out.put(
+                id,
+                JSONObject()
+                    .put("on", p.contains("$id.token"))
+                    .put("who", p.getString("$id.who", "") ?: "")
+                    .put("img", p.getString("$id.img", "") ?: ""),
+            )
         }
         return out
+    }
+
+    /**
+     * La photo de profil d'un compte connecté, pour l'icône en haut à droite quand YouTube Music
+     * n'en donne pas. Un compte connecté avant que la photo soit gardée la récupère ici, une fois.
+     */
+    fun avatar(context: Context): Pair<String, String>? {
+        val p = prefs(context)
+        if (p.contains("spotify.token") && !p.contains("spotify.img")) {
+            val me = runCatching { getJson("https://api.spotify.com/v1/me", bearer(spotifyToken(context))) }.getOrNull()
+            if (me != null) p.edit().putString("spotify.img", spotifyPicture(me)).apply()
+        }
+        if (p.contains("deezer.token") && !p.contains("deezer.img")) {
+            runCatching { dz(p.getString("deezer.token", "") ?: "", fresh = true) }.getOrNull()?.let {
+                p.edit().putString("deezer.img", it.picture).apply()
+            }
+        }
+        for (id in listOf("spotify", "deezer", "tidal", "jellyfin")) {
+            if (!p.contains("$id.token")) continue
+            val img = p.getString("$id.img", "").orEmpty()
+            if (img.isNotBlank()) return img to p.getString("$id.who", "").orEmpty()
+        }
+        return null
+    }
+
+    /** La plus grande photo du profil Spotify, ou rien. */
+    private fun spotifyPicture(me: JSONObject): String {
+        val images = me.optJSONArray("images") ?: return ""
+        return (0 until images.length())
+            .mapNotNull { images.optJSONObject(it) }
+            .maxByOrNull { it.optInt("width", 0) }
+            ?.optString("url")
+            .orEmpty()
     }
 
     fun disconnect(
@@ -158,7 +197,9 @@ object Platforms {
         val json = JSONObject(text)
         saveSpotify(context, json)
         val me = runCatching { getJson("https://api.spotify.com/v1/me", bearer(spotifyToken(context))) }.getOrNull()
-        p.edit().putString("spotify.who", me?.optString("display_name").orEmpty().ifBlank { "Compte Spotify" }).apply()
+        val editor = p.edit().putString("spotify.who", me?.optString("display_name").orEmpty().ifBlank { "Compte Spotify" })
+        if (me != null) editor.putString("spotify.img", spotifyPicture(me))
+        editor.apply()
         return true
     }
 
@@ -348,10 +389,19 @@ object Platforms {
         val json = JSONObject(text)
         val token = json.getString("access_token")
         val session = getJson("https://api.tidal.com/v1/sessions", bearer(token))
+        val userId = session.optString("userId", json.optJSONObject("user")?.optString("userId").orEmpty())
+        val picture =
+            runCatching {
+                getJson("https://api.tidal.com/v1/users/$userId?countryCode=${session.optString("countryCode", "US")}", bearer(token))
+                    .optString("picture")
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?.let { "https://resources.tidal.com/images/${it.replace('-', '/')}/210x210.jpg" }
+            }.getOrNull().orEmpty()
         prefs(context)
             .edit()
             .putString("tidal.token", token)
-            .putString("tidal.user", session.optString("userId", json.optJSONObject("user")?.optString("userId").orEmpty()))
+            .putString("tidal.img", picture)
+            .putString("tidal.user", userId)
             .putString("tidal.country", session.optString("countryCode", "US"))
             .putString("tidal.who", json.optJSONObject("user")?.optString("username").orEmpty().ifBlank { "Compte Tidal" })
             .apply()
@@ -369,6 +419,7 @@ object Platforms {
         val user: String,
         val name: String,
         val until: Long,
+        val picture: String,
     )
 
     private val dzCache = java.util.concurrent.ConcurrentHashMap<String, Dz>()
@@ -400,7 +451,9 @@ object Platforms {
         val user = data.optJSONObject("USER")
         val id = user?.opt("USER_ID")?.toString().orEmpty()
         if (id.isBlank() || id == "0") error("Session Deezer invalide : reconnecte-toi")
-        val made = Dz(sid, data.optString("checkForm"), id, user?.optString("BLOG_NAME").orEmpty(), System.currentTimeMillis() + 20 * 60_000L)
+        val md5 = user?.optString("USER_PICTURE").orEmpty()
+        val picture = if (md5.isNotBlank()) "https://cdn-images.dzcdn.net/images/user/$md5/250x250-000000-80-0-0.jpg" else ""
+        val made = Dz(sid, data.optString("checkForm"), id, user?.optString("BLOG_NAME").orEmpty(), System.currentTimeMillis() + 20 * 60_000L, picture)
         dzCache[arl] = made
         return made
     }
@@ -430,6 +483,7 @@ object Platforms {
             .putString("deezer.token", arl)
             .putString("deezer.user", me.user)
             .putString("deezer.who", me.name.ifBlank { "Compte Deezer" })
+            .putString("deezer.img", me.picture)
             .apply()
         return true
     }
@@ -513,7 +567,10 @@ object Platforms {
                     )
                 if (status >= 400) error(if (status == 401) "Identifiants refusés" else "Serveur injoignable ($status)")
                 val json = JSONObject(text)
+                val who = json.getJSONObject("User")
+                val picture = if (who.optString("PrimaryImageTag").isNotBlank()) "$base/Users/${who.getString("Id")}/Images/Primary?maxWidth=200" else ""
                 p.edit()
+                    .putString("jellyfin.img", picture)
                     .putString("jellyfin.server", base)
                     .putString("jellyfin.token", json.getString("AccessToken"))
                     .putString("jellyfin.user", json.getJSONObject("User").getString("Id"))

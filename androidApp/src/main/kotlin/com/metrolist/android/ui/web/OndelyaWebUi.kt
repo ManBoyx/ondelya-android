@@ -597,11 +597,17 @@ private class OndelyaBridge(
 
             "account" -> {
                 val auth = AuthManager()
+                // La photo du compte YouTube Music, récupérée à nouveau si elle manque ; sinon celle
+                // d'un autre compte connecté, pour que l'icône en haut à droite soit toujours la bonne.
+                if (auth.isLoggedIn && auth.accountThumbnail.isBlank()) {
+                    runCatching { auth.fetchAndSaveAccountInfo() }
+                }
+                val other = if (auth.accountThumbnail.isBlank()) runCatching { Platforms.avatar(view.context.applicationContext) }.getOrNull() else null
                 JSONObject()
                     .put("signedIn", auth.isLoggedIn)
-                    .put("name", auth.accountName)
+                    .put("name", auth.accountName.ifBlank { other?.second.orEmpty() })
                     .put("email", auth.accountEmail)
-                    .put("img", auth.accountThumbnail)
+                    .put("img", fullUrl(auth.accountThumbnail.ifBlank { other?.first.orEmpty() }))
             }
 
             "about" -> JSONObject().put("version", BuildConfig.VERSION_NAME)
@@ -674,6 +680,9 @@ private fun YTItem.toJson(): JSONObject {
         }
     }
 }
+
+/** Une adresse d'image utilisable dans la page : Google en donne parfois sans « https: ». */
+private fun fullUrl(url: String): String = if (url.startsWith("//")) "https:$url" else url
 
 private fun httpGet(url: String): String {
     val connection = URL(url).openConnection() as HttpURLConnection

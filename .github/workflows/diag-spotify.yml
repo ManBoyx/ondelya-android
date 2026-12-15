@@ -1,0 +1,45 @@
+name: Diagnostic Spotify
+
+on:
+  push:
+    branches: ['diag/**']
+
+jobs:
+  webview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 34]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - name: APK de test
+        run: ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --no-daemon
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb logcat -c
+            ./gradlew :androidApp:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.metrolist.android.ui.web.SpotifyLoginPageTest || true
+            adb logcat -d -s SpotifyPage:I chromium:I > spotify-${{ matrix.api }}.log || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spotify-${{ matrix.api }}
+          path: spotify-${{ matrix.api }}.log
