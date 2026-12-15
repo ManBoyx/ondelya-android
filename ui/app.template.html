@@ -250,8 +250,9 @@ async function render(){
   else if(cur.v==='settings'){const a=await native('account');const ab=await native('about');
     const srow=(id,t,sub2,ic)=>`<div class="row b tap rise" ${rise(1)} data-set="${id}" style="border:1px solid #262626;margin-bottom:8px;padding:12px;background:#0f0f0f"><div class="cv" style="width:40px;height:40px;display:flex;align-items:center;justify-content:center;background:#171717">${I(ic)}</div><div class="t"><b>${t}</b><span>${sub2}</span></div>${I('chevron-right')}</div>`;
     el.innerHTML=`<h1 class="rise">Paramètres</h1><div class="row rise" ${rise(0)} style="margin-bottom:14px"><div class="cv" style="border-radius:50%;width:56px;height:56px" ${img(a.img)}></div><div class="t"><b>${esc(a.signedIn?(a.name||'Compte YouTube Music'):'Non connecté')}</b><span>${esc(a.email||'')}</span></div></div>`
+     +`<div class="icard rise" style="margin-bottom:14px"><div class="pad" style="color:#b3a79e;line-height:1.5"><b style="color:#fff">Version bêta</b><br>Ondelya est encore en bêta : des bugs peuvent arriver. Signale-les sur le Discord.</div></div>`
      +srow('accounts','Comptes et plateformes','YouTube Music, Spotify, Tidal, Subsonic, Jellyfin','circle-user-round')
-     +srow('upd','Rechercher une mise à jour','Version installée : '+esc(ab.version||''),'refresh-cw')
+     +srow('upd','Rechercher une mise à jour','Version installée : '+esc(ab.version||'')+' (bêta)','refresh-cw')
      +srow('discord','Discord','Affiche ce que tu écoutes sur ton profil, sous le nom Ondelya','link')
      +srow('about','À propos','Licence GPL-3.0 · github.com/gabter38/ondelya-android','info')
      +(a.signedIn?srow('out','Se déconnecter de YouTube Music','Efface la session sur ce téléphone','log-out'):'')}
@@ -621,6 +622,7 @@ document.addEventListener('click',e=>{const t=e.target.closest('#uinst,#uretry,#
  if(t.id==='wclose'){window.__whats=false;sheet(false);return}
  updDismissed=(t.dataset.k||updDismissed);if(!window.__whats)sheet(false)});
 (async()=>{if(!HAS)return;const a=await native('about');const seen=localStorage.getItem('seen');if(a.version&&seen&&seen!==a.version){const w=await native('whatsnew');if(w.notes){window.__whats=true;$('#uh').textContent=`Nouveautés de la ${w.version||a.version}`;$('#un').textContent=notes(w.notes);$('#un').style.display='block';$('#ub').style.display='none';$('#ubt').innerHTML=`<div class="play b" id="wclose">C'est noté</div>`;sheet(true)}}
+ if(!window.__whats&&!localStorage.getItem('beta')){$('#uh').textContent='Ondelya est en bêta';$('#un').textContent='L\'application est encore en bêta : certaines choses peuvent mal marcher. Si tu tombes sur un bug, signale-le sur le Discord, on le corrige au plus vite.';$('#un').style.display='block';$('#ub').style.display='none';$('#ubt').innerHTML=`<div class="play b" id="wclose">C'est noté</div>`;sheet(true);localStorage.setItem('beta','1')}
  if(a.version)localStorage.setItem('seen',a.version)})();
 async function avatar(){const a=await native('account');const b=$('#acct');if(a.img){b.classList.add('photo');b.style.backgroundImage=`url('${a.img}')`}else{b.classList.remove('photo');b.style.backgroundImage=''}return a}
 function avatarSoon(){[0,2500,7000,15000].forEach(t=>setTimeout(avatar,t))}

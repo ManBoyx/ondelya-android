@@ -379,6 +379,9 @@ private class OndelyaBridge(
             }
 
             "discordlogin" -> {
+                // Discord is only set up once presence is on, and signing in comes before that.
+                com.metrolist.shared.discord.DiscordTokenStore.init(view.context.applicationContext)
+                com.metrolist.shared.discord.DiscordRpcManager.init(com.metrolist.shared.state.GlobalYouTube.client)
                 val session = com.metrolist.shared.discord.DiscordRpcManager.auth.createSession()
                 com.metrolist.android.ui.screens.settings.DiscordLoginFlow.start(session)
                 val context = view.context

@@ -63,4 +63,4 @@ jobs:
           test -n "$apk" || apk=$(find androidApp/build/outputs/apk -name '*.apk' | head -1)
           cp "$apk" Ondelya.apk
           sha256sum Ondelya.apk > SHA256SUMS
-          gh release create "v$VERSION" Ondelya.apk SHA256SUMS --title "Ondelya $VERSION" --notes-file "notes/$VERSION.md" --target "$GITHUB_SHA" --prerelease
+          gh release create "v$VERSION" Ondelya.apk SHA256SUMS --title "Ondelya $VERSION (Bêta)" --notes-file "notes/$VERSION.md" --target "$GITHUB_SHA" --prerelease
