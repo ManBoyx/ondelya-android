@@ -52,12 +52,21 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -94,6 +103,8 @@ fun OndelyaWebUi(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val playerNow = rememberUpdatedState(player)
+    var clipFull by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var web by remember { mutableStateOf<WebView?>(null) }
     var videoRect by remember { mutableStateOf<VideoRect?>(null) }
@@ -192,7 +203,7 @@ fun OndelyaWebUi(
                             }
                         }
                     addJavascriptInterface(
-                        OndelyaBridge(this, scope, player, onLogin) { videoRect = it },
+                        OndelyaBridge(this, scope, { playerNow.value }, onLogin) { videoRect = it },
                         "Android",
                     )
                     // Hors connexion on recharge la dernière page depuis le cache : même origine, donc mêmes playlists.
@@ -212,7 +223,64 @@ fun OndelyaWebUi(
             },
         )
         val rect = videoRect
-        if (player != null && rect != null) ClipOverlay(player, rect)
+        if (player != null && rect != null && !clipFull) ClipOverlay(player, rect) { clipFull = true }
+        if (player != null && clipFull) ClipFullscreen(player) { clipFull = false }
+    }
+}
+
+/** Le clip en plein écran, à l'horizontale : un toucher affiche ou cache le bouton de sortie. */
+@Composable
+private fun ClipFullscreen(
+    player: PlayerConnection,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val resource by player.currentPlaybackResource.collectAsState()
+    val song by player.currentSong.collectAsState()
+    val videoPlayer = player.videoPlayer
+    var chrome by remember { mutableStateOf(true) }
+    BackHandler(onBack = onClose)
+    DisposableEffect(Unit) {
+        val activity = context as? Activity
+        activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose { activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+    LaunchedEffect(chrome) {
+        if (chrome) {
+            kotlinx.coroutines.delay(3000)
+            chrome = false
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(androidx.compose.ui.graphics.Color.Black)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chrome = !chrome },
+    ) {
+        if (videoPlayer != null && resource?.hasVideo == true) {
+            MusicVideoSurface(
+                player = videoPlayer,
+                artworkUrl = song?.thumbnail,
+                modifier = Modifier.fillMaxSize(),
+                cornerRadius = 0.dp,
+                fillContainer = true,
+                showControls = false,
+            )
+        }
+        if (chrome) {
+            Text(
+                "✕",
+                color = androidx.compose.ui.graphics.Color.White,
+                fontSize = 22.sp,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(16.dp)
+                        .background(androidx.compose.ui.graphics.Color(0x99000000), CircleShape)
+                        .clickable { onClose() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
     }
 }
 
@@ -228,6 +296,7 @@ private data class VideoRect(
 private fun ClipOverlay(
     player: PlayerConnection,
     rect: VideoRect,
+    onExpand: () -> Unit,
 ) {
     val resource by player.currentPlaybackResource.collectAsState()
     val active by player.isVideoModeActive.collectAsState()
@@ -243,16 +312,31 @@ private fun ClipOverlay(
             fillContainer = true,
             showControls = false,
         )
+        Box(Modifier.offset(rect.x.dp, rect.y.dp).size(rect.width.dp, rect.height.dp)) {
+            Text(
+                "⤢",
+                color = androidx.compose.ui.graphics.Color.White,
+                fontSize = 20.sp,
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .background(androidx.compose.ui.graphics.Color(0x99000000), CircleShape)
+                        .clickable { onExpand() }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 
 private class OndelyaBridge(
     private val view: WebView,
     private val scope: CoroutineScope,
-    private val player: PlayerConnection?,
+    private val playerOf: () -> PlayerConnection?,
     private val onLogin: (String) -> Unit,
     private val onVideoRect: (VideoRect?) -> Unit,
 ) {
+    private val player: PlayerConnection? get() = playerOf()
     private val userAdded = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private var sleepJob: kotlinx.coroutines.Job? = null
 
@@ -449,7 +533,7 @@ private class OndelyaBridge(
                     sleepJob =
                         scope.launch {
                             delay(minutes * 60_000L)
-                            view.post { if (player?.isPlaying?.value == true) player.togglePlayPause() }
+                            view.post { if (player?.isPlaying?.value == true) player?.togglePlayPause() }
                         }
                 }
                 JSONObject().put("min", minutes)
@@ -593,7 +677,25 @@ private class OndelyaBridge(
             "dlstate" -> {
                 val list = args.getJSONArray("ids")
                 val ids = (0 until list.length()).map { list.getString(it) }
-                JSONObject().put("done", KoinPlatform.getKoin().get<AudioCacheManager>().downloadedIds(ids).size).put("total", ids.size)
+                val finished = KoinPlatform.getKoin().get<AudioCacheManager>().downloadedIds(ids)
+                val live = KoinPlatform.getKoin().get<SongDownloadManager>().queuedRequests().associateBy { it.song.id }
+                val states = JSONObject()
+                for (id in ids) {
+                    val request = live[id]
+                    states.put(
+                        id,
+                        when {
+                            id in finished -> JSONObject().put("s", "done")
+                            request == null -> JSONObject().put("s", "none")
+                            else -> {
+                                val total = request.totalBytes ?: 0L
+                                val fraction = if (total > 0) (request.downloadedBytes.toDouble() / total).coerceIn(0.0, 1.0) else 0.0
+                                JSONObject().put("s", if (request.state.name == "RUNNING") "run" else "wait").put("p", fraction)
+                            }
+                        },
+                    )
+                }
+                JSONObject().put("done", finished.size).put("total", ids.size).put("states", states)
             }
 
             "dllist" -> JSONObject().put("items", OfflinePlaylists.all(view.context))
