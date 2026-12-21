@@ -1232,6 +1232,9 @@ class PlayerConnection(
         musicService?.selectQueueChip(chipId)
     }
 
+    /** La file telle que le lecteur la connaît à l'instant, même si la copie locale a pris du retard. */
+    fun liveQueueState(): MusicQueueState = musicService?.player?.queueState?.value ?: _queueState.value
+
     fun addToQueue(index: Int) {
         val entryKey =
             _queueState.value.entries

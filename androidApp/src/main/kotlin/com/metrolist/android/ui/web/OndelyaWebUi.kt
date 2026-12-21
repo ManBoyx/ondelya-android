@@ -24,6 +24,22 @@ import com.metrolist.shared.discord.openDiscordUrl
 import com.metrolist.android.BuildConfig
 import android.annotation.SuppressLint
 import android.app.Activity
+import com.metrolist.shared.ui.player.shouldShowMusicVideoSurface
+import com.metrolist.android.ui.player.MusicVideoSurface
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Box
+import com.metrolist.shared.api.lyrics.LyricsUtils
+import com.metrolist.shared.api.lyrics.LyricsProvider
+import com.metrolist.shared.api.lyrics.LyricsFetcher
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import com.metrolist.android.playback.AudioCacheManager
+import com.metrolist.android.playback.SongDownloadManager
+import android.net.ConnectivityManager
+import android.content.Context
 import android.graphics.Color
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
@@ -80,6 +96,7 @@ fun OndelyaWebUi(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var web by remember { mutableStateOf<WebView?>(null) }
+    var videoRect by remember { mutableStateOf<VideoRect?>(null) }
 
     BackHandler {
         val view = web
@@ -112,6 +129,8 @@ fun OndelyaWebUi(
                     .put("dur", player?.duration?.value ?: 0L)
                     .put("shuffle", player?.shuffleModeEnabled?.value ?: false)
                     .put("repeat", player?.repeatMode?.value ?: 0)
+                    .put("video", player?.isVideoViewerVisible?.value == true && player.isVideoModeActive.value)
+                    .put("videoBusy", player?.isVideoModeResolving?.value ?: false)
                     .toString()
             if (state != last) {
                 last = state
@@ -146,40 +165,85 @@ fun OndelyaWebUi(
 
     DisposableEffect(Unit) { onDispose { web?.destroy() } }
 
-    AndroidView(
-        modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                setBackgroundColor(Color.parseColor("#070707"))
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.allowFileAccess = true
-                settings.cacheMode = WebSettings.LOAD_DEFAULT
-                settings.mediaPlaybackRequiresUserGesture = false
-                overScrollMode = WebView.OVER_SCROLL_NEVER
-                var fellBack = false
-                webViewClient =
-                    object : WebViewClient() {
-                        override fun onReceivedError(
-                            view: WebView,
-                            request: WebResourceRequest,
-                            error: WebResourceError,
-                        ) {
-                            if (request.isForMainFrame && !fellBack) {
-                                fellBack = true
-                                view.loadUrl(UI_ASSET)
+    Box(modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    setBackgroundColor(Color.parseColor("#070707"))
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowFileAccess = true
+                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    overScrollMode = WebView.OVER_SCROLL_NEVER
+                    var fellBack = false
+                    webViewClient =
+                        object : WebViewClient() {
+                            override fun onReceivedError(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                error: WebResourceError,
+                            ) {
+                                if (request.isForMainFrame && !fellBack) {
+                                    fellBack = true
+                                    view.loadUrl(UI_ASSET)
+                                }
                             }
                         }
+                    addJavascriptInterface(
+                        OndelyaBridge(this, scope, player, onLogin) { videoRect = it },
+                        "Android",
+                    )
+                    // Hors connexion on recharge la dernière page depuis le cache : même origine, donc mêmes playlists.
+                    val prefs = ctx.getSharedPreferences("ondelya_ui", Context.MODE_PRIVATE)
+                    val online = ctx.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
+                    val cached = prefs.getString("url", null)
+                    if (!online && cached != null) {
+                        settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                        loadUrl(cached)
+                    } else {
+                        val url = "$UI_URL?h=${System.currentTimeMillis() / 600_000}"
+                        if (online) prefs.edit().putString("url", url).apply()
+                        loadUrl(url)
                     }
-                addJavascriptInterface(
-                    OndelyaBridge(this, scope, player, onLogin),
-                    "Android",
-                )
-                loadUrl("$UI_URL?h=${System.currentTimeMillis() / 600_000}")
-                web = this
-            }
-        },
-    )
+                    web = this
+                }
+            },
+        )
+        val rect = videoRect
+        if (player != null && rect != null) ClipOverlay(player, rect)
+    }
+}
+
+/** L'emplacement de la pochette dans la page, en pixels CSS (qui sont des dp). */
+private data class VideoRect(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+)
+
+@Composable
+private fun ClipOverlay(
+    player: PlayerConnection,
+    rect: VideoRect,
+) {
+    val resource by player.currentPlaybackResource.collectAsState()
+    val active by player.isVideoModeActive.collectAsState()
+    val visible by player.isVideoViewerVisible.collectAsState()
+    val song by player.currentSong.collectAsState()
+    val videoPlayer = player.videoPlayer
+    if (videoPlayer != null && shouldShowMusicVideoSurface(active, visible, resource?.hasVideo == true)) {
+        MusicVideoSurface(
+            player = videoPlayer,
+            artworkUrl = song?.thumbnail,
+            modifier = Modifier.offset(rect.x.dp, rect.y.dp).size(rect.width.dp, rect.height.dp),
+            cornerRadius = 18.dp,
+            fillContainer = true,
+            showControls = false,
+        )
+    }
 }
 
 private class OndelyaBridge(
@@ -187,6 +251,7 @@ private class OndelyaBridge(
     private val scope: CoroutineScope,
     private val player: PlayerConnection?,
     private val onLogin: (String) -> Unit,
+    private val onVideoRect: (VideoRect?) -> Unit,
 ) {
     private val userAdded = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private var sleepJob: kotlinx.coroutines.Job? = null
@@ -294,7 +359,7 @@ private class OndelyaBridge(
             }
 
             "queue" -> {
-                val state = player?.queueState?.value
+                val state = withContext(Dispatchers.Main) { player?.liveQueueState() }
                 val entries = state?.entries.orEmpty()
                 val current = state?.currentIndex ?: -1
                 userAdded.retainAll(entries.drop(current + 1).map { it.song.id }.toSet())
@@ -308,6 +373,28 @@ private class OndelyaBridge(
                             },
                         ),
                     )
+            }
+
+            "video" -> {
+                val on = args.getBoolean("on")
+                view.post { player?.setVideoMode(on) }
+                JSONObject()
+            }
+
+            "vrect" -> {
+                val rect =
+                    if (args.optBoolean("show")) {
+                        VideoRect(
+                            args.getDouble("x").toFloat(),
+                            args.getDouble("y").toFloat(),
+                            args.getDouble("w").toFloat(),
+                            args.getDouble("h").toFloat(),
+                        )
+                    } else {
+                        null
+                    }
+                view.post { onVideoRect(rect) }
+                JSONObject()
             }
 
             "qmove" -> {
@@ -402,54 +489,12 @@ private class OndelyaBridge(
             }
 
             "lyrics" -> {
-                val title = args.optString("title")
-                val artist = args.optString("artist")
-                val seconds = args.optLong("dur").takeIf { it > 0 }?.let { it / 1000 }
-                var lrc = ""
-                var plain = ""
-                var problem = ""
-                var lines: JSONArray? = null
-                try {
-                    val text =
-                        KoinPlatform.getKoin().get<LyricsRepository>().getLyrics(
-                            videoId = args.getString("id"),
-                            title = title,
-                            artist = artist,
-                            duration = seconds,
-                        )?.lyrics.orEmpty()
-                    // Le dépôt rend du LRC, du TTML ou du JSON : on lit tout avec le même lecteur que Metrolist.
-                    val entries = com.metrolist.shared.api.lyrics.LyricsUtils.parseLyrics(text)
-                    if (entries.map { it.time }.distinct().size > 1) {
-                        lines =
-                            JSONArray(
-                                entries
-                                    .filter { it.text.isNotBlank() }
-                                    .map { JSONObject().put("t", it.time).put("text", it.text) },
-                            )
-                    } else if (Regex("""\[\d+:\d+""").containsMatchIn(text)) {
-                        lrc = text
-                    } else {
-                        val clean = com.metrolist.shared.api.lyrics.LyricsUtils.toPlainText(entries)
-                        plain =
-                            clean.ifBlank {
-                                text.takeUnless { it.trimStart().startsWith("{") || it.trimStart().startsWith("<") }.orEmpty()
-                            }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    problem = e.message ?: e::class.simpleName.orEmpty()
-                }
-                if (lrc.isBlank() && lines == null) {
-                    val (synced, simple) = Platforms.lyricsLookup(title, artist, seconds)
-                    if (synced.isNotBlank()) lrc = synced
-                    if (plain.isBlank()) plain = simple
-                }
-                JSONObject()
-                    .put("lrc", lrc)
-                    .put("plain", plain)
-                    .put("lines", lines ?: JSONArray())
-                    .put("error", if (lrc.isBlank() && lines == null && plain.isBlank()) problem else "")
+                lyrics(
+                    id = args.getString("id"),
+                    title = args.optString("title"),
+                    artist = args.optString("artist"),
+                    durationMs = args.optLong("dur").takeIf { it > 0 },
+                )
             }
 
             "songinfo" -> {
@@ -530,15 +575,32 @@ private class OndelyaBridge(
             }
 
             "whatsnew" -> {
-                var release = AppUpdateManager.pendingReleaseForInstalledVersion() ?: AppUpdateManager.releaseForInstalledVersion()
-                var tries = 0
-                while (release == null && tries < 10) {
-                    delay(800)
-                    release = AppUpdateManager.releaseForInstalledVersion()
-                    tries += 1
-                }
+                // Lue directement par son étiquette : la liste des mises à jour est souvent vide au lancement
+                // et ne contient pas les préversions.
                 AppUpdateManager.clearPendingRelease()
-                JSONObject().put("version", release?.version.orEmpty()).put("notes", release?.body.orEmpty())
+                val version = BuildConfig.VERSION_NAME.removePrefix("v")
+                val release = JSONObject(httpGet("https://api.github.com/repos/gabter38/ondelya-android/releases/tags/v$version"))
+                JSONObject().put("version", version).put("notes", release.optString("body"))
+            }
+
+            "download" -> {
+                val list = args.getJSONArray("songs")
+                val songs = (0 until list.length()).map { songFrom(list.getJSONObject(it)) }
+                OfflinePlaylists.save(view.context, args.getString("id"), args.optString("title"), list)
+                JSONObject().put("added", KoinPlatform.getKoin().get<SongDownloadManager>().downloadAll(songs))
+            }
+
+            "dlstate" -> {
+                val list = args.getJSONArray("ids")
+                val ids = (0 until list.length()).map { list.getString(it) }
+                JSONObject().put("done", KoinPlatform.getKoin().get<AudioCacheManager>().downloadedIds(ids).size).put("total", ids.size)
+            }
+
+            "dllist" -> JSONObject().put("items", OfflinePlaylists.all(view.context))
+
+            "dlremove" -> {
+                OfflinePlaylists.remove(view.context, args.getString("id"))
+                JSONObject()
             }
 
             "import" -> importLink(args.getString("url"))
@@ -649,6 +711,93 @@ private class OndelyaBridge(
         }
     }
 }
+
+/** Ce qu'une source a trouvé : des lignes calées sur la musique, ou seulement le texte. */
+private class Found(
+    val lines: JSONArray?,
+    val plain: String,
+)
+
+private fun readLyrics(
+    text: String,
+    durationMs: Long?,
+): Found? {
+    if (text.isBlank()) return null
+    val entries = LyricsUtils.parseLyrics(text)
+    val times = entries.map { it.time }
+    // Des repères qui dépassent la fin du titre viennent d'une autre version : on ne les cale pas.
+    if (times.distinct().size > 1 && (durationMs == null || times.max() <= durationMs + 5_000)) {
+        val lines = entries.filter { it.text.isNotBlank() }.map { JSONObject().put("t", it.time).put("text", it.text) }
+        return Found(JSONArray(lines), "")
+    }
+    val plain =
+        LyricsUtils.toPlainText(entries).ifBlank {
+            text.takeUnless { it.trimStart().startsWith("{") || it.trimStart().startsWith("<") }.orEmpty()
+        }
+    return if (plain.isBlank()) null else Found(null, plain)
+}
+
+/**
+ * Interroge toutes les sources en même temps. Elles sont lues par ordre de confiance : la première
+ * qui donne des paroles synchronisées gagne, sinon on garde le premier texte trouvé.
+ */
+private suspend fun lyrics(
+    id: String,
+    title: String,
+    artist: String,
+    durationMs: Long?,
+): JSONObject =
+    coroutineScope {
+        suspend fun safe(block: suspend () -> String?): Found? =
+            withTimeoutOrNull(9_000) {
+                try {
+                    readLyrics(block().orEmpty(), durationMs)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        val koin = KoinPlatform.getKoin()
+        val sources =
+            buildList {
+                add(async(Dispatchers.IO) { safe { koin.get<LyricsRepository>().getLyrics(id, title, artist, durationMs)?.lyrics } })
+                add(
+                    async(Dispatchers.IO) {
+                        safe {
+                            val (synced, simple) = Platforms.lyricsLookup(title, artist, durationMs?.div(1000))
+                            synced.ifBlank { simple }
+                        }
+                    },
+                )
+                listOf(
+                    LyricsProvider.LRCLIB,
+                    LyricsProvider.BETTERLYRICS,
+                    LyricsProvider.KUGOU,
+                    LyricsProvider.PAXSENIX,
+                    LyricsProvider.SIMPMUSIC,
+                    LyricsProvider.UNISON,
+                ).forEach { source ->
+                    add(
+                        async(Dispatchers.IO) {
+                            safe { koin.get<LyricsFetcher>().getLyrics(title, artist, durationMs, null, id, source)?.lyrics }
+                        },
+                    )
+                }
+            }
+        var plain = ""
+        var lines: JSONArray? = null
+        for (source in sources) {
+            val found = source.await() ?: continue
+            if (found.lines != null) {
+                lines = found.lines
+                break
+            }
+            if (plain.isBlank()) plain = found.plain
+        }
+        sources.forEach { it.cancel() }
+        JSONObject().put("plain", plain).put("lines", lines ?: JSONArray())
+    }
 
 private fun YTItem.toJson(): JSONObject {
     val item = this
