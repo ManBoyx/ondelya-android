@@ -32,7 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import com.metrolist.shared.api.lyrics.LyricsUtils
-import com.metrolist.shared.api.lyrics.LyricsProvider
+import com.metrolist.shared.model.LyricsProvider
 import com.metrolist.shared.api.lyrics.LyricsFetcher
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
