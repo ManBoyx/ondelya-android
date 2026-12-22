@@ -64,7 +64,7 @@ h1{font-size:22px;font-weight:700;margin-bottom:12px;display:flex;justify-conten
 #bar .in{position:relative;display:flex;align-items:center;gap:12px;padding:10px 12px;height:100%}
 #bar .cv{width:54px;height:54px;border-radius:12px;transition:transform 420ms var(--spring);box-shadow:0 6px 18px #0008}
 #bar.playing .cv{transform:scale(1)}#bar:not(.playing) .cv{transform:scale(.9)}
-#bar .t{flex:1}#bar .t b{font-weight:600;font-size:14.5px}
+#bar .t{flex:1}#bar .t b{font-weight:600;font-size:14.5px}#bar #mt{display:inline;color:inherit;font-size:inherit;margin:0}#bar .eq{display:none;margin-top:0}
 .eq{display:none;gap:2px;align-items:flex-end;height:12px;margin-right:6px;vertical-align:-1px}.eq i{width:3px;background:var(--accent);border-radius:2px;height:4px}
 #bar.playing .eq{display:inline-flex}#bar.playing .eq i{animation:eq 900ms ease-in-out infinite}#bar.playing .eq i:nth-child(2){animation-delay:-300ms}#bar.playing .eq i:nth-child(3){animation-delay:-600ms}
 @keyframes eq{0%,100%{height:3px}50%{height:12px}}
@@ -539,7 +539,9 @@ const fmt=ms=>{ms=Math.max(0,Math.round(ms/1000));return Math.floor(ms/60)+':'+S
 /* une durée en secondes ; les anciens « J'aime » pris dans le lecteur l'avaient gardée en millisecondes */
 const secs=d=>!d?0:Math.round(d>=36000?d/1000:d);
 const send=l=>l.map(s=>({...s,dur:secs(s.dur)}));
-const img=u=>u?`style="background-image:${esc(cssUrl(u))}"`:'';
+/* Google donne les pochettes en pleine taille : 40 images de 1200 px vidaient la mémoire et restaient noires */
+const sized=(u,px)=>/^https:\/\/[a-z0-9]+\.(googleusercontent|ggpht)\.com\/[^=]+=[^=/]+$/i.test(u||'')?u.replace(/=[^=]+$/,`=w${px}-h${px}-l90-rj`):u;
+const img=(u,px=480)=>u?`style="background-image:${esc(cssUrl(sized(u,px)))}"`:'';
 const rise=k=>`style="--i:${Math.min(k,14)}"`;
 /* ---------- passerelle Android (ou données d'essai dans un navigateur) ---------- */
 let seq=0;const waiting={};
@@ -565,13 +567,13 @@ let stack=[{v:'home'}];let ctx=[];let dir='fade';
 const toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2400)};
 const store={get:k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){toast('Plus de place pour enregistrer sur ce téléphone');return false}}};
 /* ---------- vues ---------- */
-const rowHTML=(x,k,list)=>`<div class="row b tap rise" ${rise(k)} data-open="${list}:${k}"><div class="cv" ${img(x.img)}></div><div class="t"><b>${esc(x.title)}</b><span>${esc((x.t==='song'?'Titre · ':x.t==='playlist'?'Playlist · ':x.t==='album'?'Album · ':x.t==='artist'?'Artiste':'')+(x.t==='artist'?'':(x.sub||'')))}</span></div></div>`;
+const rowHTML=(x,k,list)=>`<div class="row b tap rise" ${rise(k)} data-open="${list}:${k}"><div class="cv" ${img(x.img,160)}></div><div class="t"><b>${esc(x.title)}</b><span>${esc((x.t==='song'?'Titre · ':x.t==='playlist'?'Playlist · ':x.t==='album'?'Album · ':x.t==='artist'?'Artiste':'')+(x.t==='artist'?'':(x.sub||'')))}</span></div></div>`;
 const cardHTML=(x,k,list)=>`<div class="card b tap rise" ${rise(k)} data-open="${list}:${k}"><div class="cv" ${x.cvs!==undefined?x.cvs:img(x.img)}>${x.cvi||''}</div><b>${esc(x.title)}</b><span>${esc(x.sub||'')}</span></div>`;
 const lists={};
 const skeleton=()=>`<div class="skel"></div>`.repeat(6);
 const TOPS=['Top général','Top Pop','Top Livres audio','Top Rap/Hip Hop','Top Rock','Top Dance','Top R&B','Top Alternative','Top Electro','Top Folk','Top Reggae','Top Jazz','Top Chanson française','Top Country'];
 const isLink=t=>/^https?:\/\//i.test(t.trim());
-const why=e=>/resolve host|unresolved|timeout|timed out|failed to connect|unreachable|software caused|connection (reset|abort|closed)/i.test(e||'')?'Pas de connexion à internet':e;
+const why=e=>/resolve host|unresolved|timeout|timed out|failed to connect|unreachable|software caused|connection (reset|abort|closed)/i.test(e||'')?'Pas de connexion à internet':/json|at path/i.test(e||'')?'Réponse illisible, réessaie dans un instant':e;
 const failed=e=>`<div class="empty">${esc(why(e))}<br><br><span class="play b" data-retry="1" style="display:inline-flex">Réessayer</span></div>`;
 const LATE={};let turn=0;
 async function render(){selClear();try{await draw(++turn)}catch(e){if(e!==LATE)throw e}}
@@ -611,7 +613,7 @@ async function draw(me){
     const again=!!cur.result;cur.result=r;ctx=r.items;lists.imp=r.items;
     if(!again&&(r.missedList||[]).length)setTimeout(()=>psheet(`<h2 style="margin:0 0 8px">${r.missedList.length} titre${r.missedList.length>1?'s':''} introuvable${r.missedList.length>1?'s':''}</h2><div style="color:#919191;margin-bottom:10px">Ces titres n'ont pas été retrouvés sur YouTube Music :</div><div style="max-height:calc(var(--vh,1vh)*40);overflow:auto;line-height:1.6;margin-bottom:14px">${r.missedList.map(x=>'· '+esc(x)).join('<br>')}</div><div class="play b" id="pclose" style="justify-content:center">OK</div>`),500);
     el.innerHTML=`<div class="head"><div class="cv" ${img(r.img||(r.items[0]||{}).img)}></div><div><small>Import</small><h2>${esc(r.title)}</h2><small>${r.items.length} titres retrouvés${r.missed?` · ${r.missed} introuvable${r.missed>1?'s':''}`:''}${r.total>r.read?` · la liste en contient ${r.total}, seuls les ${r.read} premiers sont importés`:''}</small></div></div>
-    <div class="actions"><div class="play b" data-playall="0">${I('play-filled')}Lire</div><div class="sq b" data-playall="1">${I('shuffle')}</div><div class="play b" id="savepl" style="background:#171717;color:#fafafa;border:1px solid #262626">${I('plus')}Enregistrer</div></div>`+r.items.map((x,k)=>`<div class="tr b rise" ${rise(k)} data-play="${k}"><span class="n">${k+1}</span><div class="cv" ${img(x.img)}></div><div class="t"><b>${esc(x.title)}</b><span>${esc(x.sub)}</span></div></div>`).join('')}
+    <div class="actions"><div class="play b" data-playall="0">${I('play-filled')}Lire</div><div class="sq b" data-playall="1">${I('shuffle')}</div><div class="play b" id="savepl" style="background:#171717;color:#fafafa;border:1px solid #262626">${I('plus')}Enregistrer</div></div>`+r.items.map((x,k)=>`<div class="tr b rise" ${rise(k)} data-play="${k}"><span class="n">${k+1}</span><div class="cv" ${img(x.img,160)}></div><div class="t"><b>${esc(x.title)}</b><span>${esc(x.sub)}</span></div></div>`).join('')}
   else if(['recents','titles','albums','artists'].includes(cur.v)){
     const ids={recents:'FEmusic_history',titles:'FEmusic_liked_videos',albums:'FEmusic_liked_albums',artists:'FEmusic_library_corpus_artists'};
     const names={recents:'Récents',titles:'Titres',albums:'Albums',artists:'Artistes'};
@@ -639,7 +641,7 @@ async function draw(me){
   else if(cur.v==='playlist'){const loc=cur.t==='local';const r=cur.t==='dl'?await live(dlView(cur)):loc?plView(cur):await ask('open',{t:cur.t,id:cur.id,title:cur.title});lists.pl=r.items||[];ctx=lists.pl;
     el.innerHTML=`<div class="head rise"><div class="cv" ${loc?plCv(r.pl)[0]:img(cur.img)}>${loc?plCv(r.pl)[1]:''}</div><div><small>${cur.t==='album'?'Album':'Playlist'}</small><h2>${esc(r.title||cur.title)}</h2><small>${lists.pl.length} titres</small></div></div>
     <div class="actions rise" ${rise(1)}><div class="play b" data-playall="0">${I('play-filled')}Lire</div><div class="sq b" data-playall="1">${I('shuffle')}</div>${cur.t==='dl'?`<div class="sq b" data-dl="rm">${I('trash-2')}</div>`:`<div class="sq b" data-dl="get">${I('download')}</div>`}${loc&&!r.pl.special?`<div class="sq b" data-pa="rename">${I('pencil')}</div><div class="sq b" data-pa="delete">${I('trash-2')}</div>`:''}</div>
-    <div class="th"><span class="n">#</span><span style="flex:1">Titre</span>Durée</div>`+lists.pl.map((x,k)=>`<div class="tr b tap rise ${x.id===S.id?'on':''}" ${rise(k)} data-play="${k}"><span class="n">${k+1}</span><div class="cv" ${img(x.img)}></div><div class="t"><b>${esc(x.title)}</b><span>${esc(x.sub)}</span></div><span class="d">${x.dur?fmt(secs(x.dur)*1000):''}</span></div>`).join('')+(r.error&&!lists.pl.length?failed(r.error):'')}
+    <div class="th"><span class="n">#</span><span style="flex:1">Titre</span>Durée</div>`+lists.pl.map((x,k)=>`<div class="tr b tap rise ${x.id===S.id?'on':''}" ${rise(k)} data-play="${k}"><span class="n">${k+1}</span><div class="cv" ${img(x.img,160)}></div><div class="t"><b>${esc(x.title)}</b><span>${esc(x.sub)}</span></div><span class="d">${x.dur?fmt(secs(x.dur)*1000):''}</span></div>`).join('')+(r.error&&!lists.pl.length?failed(r.error):'')}
 }
 const go=(v,p={})=>{dir='push';stack.push({v,...p});render()};
 const platCache={};
@@ -697,13 +699,13 @@ const colorCache={};
 function accentFrom(url){if(!url)return;if(colorCache[url]){setAccent(colorCache[url]);return}
  const im=new Image();im.crossOrigin='anonymous';im.onload=()=>{try{const c=document.createElement('canvas');c.width=c.height=24;const g=c.getContext('2d');g.drawImage(im,0,0,24,24);const d=g.getImageData(0,0,24,24).data;let best=null,score=-1;
   for(let k=0;k<d.length;k+=4){const r=d[k],gg=d[k+1],b=d[k+2];const mx=Math.max(r,gg,b),mn=Math.min(r,gg,b),sat=mx?(mx-mn)/mx:0,val=mx/255;const sc=sat*0.8+val*0.4;if(val>0.25&&sc>score){score=sc;best=[r,gg,b]}}
-  if(best){const lift=best.map(v=>Math.min(255,Math.round(v*1.1+18)));colorCache[url]=lift;setAccent(lift)}}catch(e){}};im.src=url}
+  if(best){const lift=best.map(v=>Math.min(255,Math.round(v*1.1+18)));colorCache[url]=lift;setAccent(lift)}}catch(e){}};im.src=sized(url,160)}
 function setAccent(c){const r=document.documentElement.style;r.setProperty('--accent',`rgb(${c})`);r.setProperty('--accent-rgb',c.join(','))}
 /* ---------- barre et lecteur ---------- */
 const play=I('play-filled'),pause=I('pause-filled');
 function paint(){if(window.paintLike)paintLike();const has=!!S.id;$('#bar').classList.toggle('off',!has);$('#bar').classList.toggle('playing',!!S.playing);$('#full').classList.toggle('paused',!S.playing);if(!has)return;
   $('#mt').textContent=S.title||'';$('#ma').textContent=S.artist||'';$('#ft').textContent=S.title||'';$('#fa').textContent=S.artist||'';
-  const bg=S.img?cssUrl(S.img):'';['#mini','#big','#bar .bg','#fglow'].forEach(s=>$(s).style.backgroundImage=bg);
+  const bg=S.img?cssUrl(sized(S.img,1000)):'';['#mini','#big','#bar .bg','#fglow'].forEach(s=>$(s).style.backgroundImage=bg);
   ['#ptog','#ftog'].forEach(s=>$(s).innerHTML=S.playing?pause:play);
   document.querySelectorAll('[data-a=shuffle]').forEach(e=>e.classList.toggle('off-i',!S.shuffle));document.querySelectorAll('[data-a=repeat]').forEach(e=>{e.classList.toggle('off-i',!S.repeat);const want=S.repeat===1?'repeat-one':'repeat';if(e.dataset.ic!==want){e.dataset.ic=want;e.innerHTML=I(want)}});
   document.querySelectorAll('.tr').forEach(e=>e.classList.toggle('on',(ctx[+e.dataset.play]||{}).id===S.id));}
@@ -734,7 +736,7 @@ setInterval(vsync,100);
 
 /* ---------- plein écran ---------- */
 function fly(open){const from=$(open?'#mini':'#big').getBoundingClientRect(),to=$(open?'#big':'#mini').getBoundingClientRect(),f=document.createElement('div');f.className='fly';
- const set=r=>Object.assign(f.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px',backgroundImage:cssUrl(S.img)});set(from);document.body.appendChild(f);const big=$('#big');big.style.opacity=0;
+ const set=r=>Object.assign(f.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px',backgroundImage:cssUrl(sized(S.img,1000))});set(from);document.body.appendChild(f);const big=$('#big');big.style.opacity=0;
  requestAnimationFrame(()=>requestAnimationFrame(()=>set(to)));setTimeout(()=>{f.remove();big.style.opacity=1},500)}
 function full(open){const f=$('#full');if(f.classList.contains('on')===open)return;if(open){f.classList.add('on');fly(true)}else{f.classList.remove('on');fly(false)}}
 function tab(t){$('#f-main').classList.toggle('off',t==='lyr');$('#f-lyr').classList.toggle('off',t!=='lyr');document.querySelectorAll('.seg div').forEach(e=>e.classList.toggle('on',e.dataset.tab===t));if(t==='lyr'&&lyr)lyr.layout(true)}
@@ -782,8 +784,8 @@ function renderInfo(){const d=aboutData,el=$('#info');if(!el)return;let h='';
  if(lp.length)h+=`<div class="icard b" data-tab="lyr"><div class="ih">Aperçu des paroles</div>${lp.map(t=>`<div class="lp">${esc(t)}</div>`).join('')}<div class="more">Afficher les paroles</div></div>`;
  if(!d){el.innerHTML=h+`<div class="icard"><div class="ih" style="opacity:.6">Chargement…</div><div class="pad"></div></div>`;return}
  const a=d.artist||{};
- if(a.name)h+=`<div class="icard"><div class="aimg" ${img(a.img)}><b>À propos de l'artiste</b></div><div class="aname">${esc(a.name)}</div>${a.bio?`<div class="bio" id="bio">${esc(a.bio)}</div>`:''}<div class="chips">${a.bio?'<span data-bio="1">Lire la suite</span>':''}${a.id?`<span data-art="${esc(a.id)}" data-name="${esc(a.name)}">Voir l'artiste</span>`:''}</div></div>`;
- if((d.top||[]).length)h+=`<div class="icard"><div class="ih">Titres populaires de ${esc(a.name||'')}</div>${d.top.map((x,k)=>`<div class="ar b ${x.id===S.id?'on':''}" data-aplay="atop:${k}"><div class="cv" ${img(x.img)}></div><div class="t"><b>${esc(x.title)}</b><span>${esc(x.sub||'')}</span></div></div>`).join('')}<div class="pad"></div></div>`;
+ if(a.name)h+=`<div class="icard"><div class="aimg" ${img(a.img,1000)}><b>À propos de l'artiste</b></div><div class="aname">${esc(a.name)}</div>${a.bio?`<div class="bio" id="bio">${esc(a.bio)}</div>`:''}<div class="chips">${a.bio?'<span data-bio="1">Lire la suite</span>':''}${a.id?`<span data-art="${esc(a.id)}" data-name="${esc(a.name)}">Voir l'artiste</span>`:''}</div></div>`;
+ if((d.top||[]).length)h+=`<div class="icard"><div class="ih">Titres populaires de ${esc(a.name||'')}</div>${d.top.map((x,k)=>`<div class="ar b ${x.id===S.id?'on':''}" data-aplay="atop:${k}"><div class="cv" ${img(x.img,160)}></div><div class="t"><b>${esc(x.title)}</b><span>${esc(x.sub||'')}</span></div></div>`).join('')}<div class="pad"></div></div>`;
  const al=d.album||{};
  if(al.title)h+=`<div class="icard"><div class="ih">De l'album</div><div class="alb"><div class="cv" ${img(al.img)}></div><div><h3>${esc(al.title)}</h3><small>${esc(al.year||'')}${al.year?' · ':''}${(al.items||[]).length} titres</small></div></div>${(al.items||[]).map((x,k)=>`<div class="ar b ${x.id===S.id?'on':''}" data-aplay="atrk:${k}"><span style="width:18px;color:#b3a79e;font-size:12.5px;text-align:center">${k+1}</span><div class="t"><b>${esc(x.title)}</b><span>${esc(x.sub||'')}</span></div></div>`).join('')}<div class="pad"></div></div>`;
  if((d.albums||[]).length)h+=`<div class="icard"><div class="ih">Discographie</div><div class="shelf">${d.albums.map((x,k)=>cardHTML(x,k,'aalb')).join('')}</div></div>`;
@@ -901,7 +903,7 @@ function dlWatch(ids,title){clearInterval(dlTimer);let seen='',since=Date.now();
 let qBase=0,qDragging=false,qTimer=null;
 async function qLoad(){if(qDragging)return;const r=await native('queue');if(r.error){$('#qlist').innerHTML=`<div class="empty">File indisponible.<br><small>${esc(r.error)}</small></div>`;return}const cur=r.current,items=r.items||[];qBase=cur+1;
  const now=items[cur],up=items.slice(cur+1);
- const row=(x,i,drag)=>`<div class="qr ${drag?'':'now'}" data-i="${i}"><div class="cv" ${img(x.img)}></div><div class="t" data-qj="${i}"><b>${esc(x.title)}${x.added?'<em class="badge">ajouté</em>':''}</b><span>${esc(x.sub||'')}</span></div>${drag?`<span class="qx b" data-qx="${x.key}">${I('x')}</span><span class="qg">${I('grip-vertical')}</span>`:''}</div>`;
+ const row=(x,i,drag)=>`<div class="qr ${drag?'':'now'}" data-i="${i}"><div class="cv" ${img(x.img,160)}></div><div class="t" data-qj="${i}"><b>${esc(x.title)}${x.added?'<em class="badge">ajouté</em>':''}</b><span>${esc(x.sub||'')}</span></div>${drag?`<span class="qx b" data-qx="${x.key}">${I('x')}</span><span class="qg">${I('grip-vertical')}</span>`:''}</div>`;
  $('#qlist').innerHTML=(now?`<div class="qlab">En cours</div>${row(now,cur,false)}`:'')+`<div class="qlab">À suivre · ${up.length} titre${up.length>1?'s':''}</div><div id="qup">${up.map((x,k)=>row(x,cur+1+k,true)).join('')||'<div class="empty" style="padding:30px 0">Rien à suivre.<br><small>Appuie longtemps sur un titre, puis « File », pour en ajouter.</small></div>'}</div>`;
  $('#qcount').textContent=up.filter(x=>x.added).length+'/10 ajoutés par toi'}
 function openQueue(){$('#qscrim').classList.add('on');$('#qsheet').classList.add('on');qLoad();clearInterval(qTimer);qTimer=setInterval(qLoad,2500)}
