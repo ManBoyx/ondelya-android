@@ -3,7 +3,14 @@ package com.metrolist.android
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.background
-import org.koin.compose.viewmodel.koinViewModel
+import org.koin.compose.koinInject
+import android.webkit.WebSettings
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.Color
+import com.metrolist.android.ui.web.OndelyaHost
+import com.metrolist.android.ui.web.OndelyaLogin
+import com.metrolist.android.ui.web.OndelyaWebUi
+import com.metrolist.android.ui.web.Platforms
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -53,20 +60,15 @@ import androidx.lifecycle.lifecycleScope
 import com.metrolist.android.deviceconnect.AndroidDeviceConnect
 import com.metrolist.android.listentogether.AndroidListenTogetherManager
 import com.metrolist.android.locale.AppLocale
-import com.metrolist.android.onboarding.OnboardingDestination
-import com.metrolist.android.onboarding.OnboardingScreen
 import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.playback.playbackAudioQuality
 import com.metrolist.android.playback.prefetchIncomingAudio
 import com.metrolist.android.playback.resolveIncomingPlaybackSong
 import com.metrolist.android.playback.toAndroidContentHints
 import com.metrolist.android.ui.IncomingDestination
-import com.metrolist.android.ui.MetrolistApp
 import com.metrolist.android.ui.screens.settings.DiscordLoginFlow
-import com.metrolist.android.ui.theme.MetrolistTheme
 import com.metrolist.android.ui.toIncomingDestination
 import com.metrolist.android.utils.CrashHandler
-import com.metrolist.android.utils.isAndroidTv
 import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.LibraryFilterType
@@ -76,7 +78,6 @@ import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.applyContentRegion
 import com.metrolist.shared.ui.LocalIsInPipMode
-import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.theme.appearanceDensity
 import com.metrolist.shared.youtube.playback.AndroidTokenProvider
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
@@ -169,6 +170,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             recovery.report.collect { id -> if (id != null) showStartupRecovery() }
         }
+        // Le moteur web se charge pendant que l'appli prépare la session et la base.
+        lifecycleScope.launch(Dispatchers.IO) { runCatching { WebSettings.getDefaultUserAgent(applicationContext) } }
         recovery.run { initializeActivity(savedInstanceState) }
     }
 
@@ -276,6 +279,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showContent() {
+        // Pas d'écran d'accueil d'origine : Ondelya a le sien.
+        val app = application as App
+        if (!app.onboardingManager.isComplete) app.completeOnboarding(false)
+        // L'écran de lancement reste jusqu'à la page, une seconde au plus : pas d'écran noir entre les deux.
+        startupPresentation.homeRequired = true
+        startupPresentation.homeLaidOut = true
         if (navigationRestoration.shouldResetLibraryFilter(Settings.shared.defaultOpenTab)) {
             Settings.shared.libraryFilter = LibraryFilterType.DEFAULT
         }
@@ -310,77 +319,45 @@ class MainActivity : ComponentActivity() {
                 LocalIsInPipMode provides isInPipModeState.value,
                 LocalDensity provides density,
             ) {
-                val app = application as App
-                // Pas d'écran d'accueil d'origine : Ondelya a le sien.
-                var onboardingComplete by remember {
-                    if (!app.onboardingManager.isComplete) app.completeOnboarding(false)
-                    mutableStateOf(true)
-                }
                 Box(Modifier.fillMaxSize().onGloballyPositioned { startupPresentation.contentLaidOut = true }) {
-                    if (onboardingComplete) {
-                        MetrolistApp(
-                            navigationSaveKey = navigationRestoration.saveKey,
-                            incomingIntent = incomingIntentState.value,
-                            incomingPlaybackSong = incomingPlaybackSong,
-                            onExitApp = ::exitApp,
-                            onIncomingIntentConsumed = { consumed ->
-                                if (incomingIntentState.value === consumed) {
-                                    incomingIntentState.value = null
-                                    setIntent(Intent(this@MainActivity, MainActivity::class.java))
-                                }
-                            },
-                        )
-                        // L'interface d'Ondelya couvre toute l'appli.
-                        var showLogin by remember { mutableStateOf(false) }
-                        var loginMode by remember { mutableStateOf("ytm") }
-                        var loginTick by remember { mutableStateOf(0) }
-                        val webPlayer = koinViewModel<com.metrolist.android.viewmodels.PlaybackViewModel>().playerConnection
-                        androidx.compose.foundation.layout.Box(
-                            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xFF070707)),
-                        ) {
-                            com.metrolist.android.ui.web.OndelyaWebUi(
-                                player = webPlayer,
-                                onLogin = { mode ->
-                                    loginMode = mode
-                                    showLogin = true
-                                },
-                                loginTick = loginTick,
-                            )
-                            if (showLogin) {
-                                com.metrolist.android.ui.web.OndelyaLogin(
-                                    mode = loginMode,
-                                    onDone = { ok ->
-                                        showLogin = false
-                                        // Spotify et Deezer répondent à l'interface par le pont ; YouTube Music la recharge.
-                                        if (loginMode != "ytm") {
-                                            com.metrolist.android.ui.web.Platforms.loginPending?.complete(ok)
-                                        } else if (ok) {
-                                            loginTick += 1
-                                        }
-                                    },
-                                )
+                    var showLogin by remember { mutableStateOf(false) }
+                    var loginMode by remember { mutableStateOf("ytm") }
+                    var loginTick by remember { mutableIntStateOf(0) }
+                    val openLogin =
+                        remember {
+                            { mode: String ->
+                                loginMode = mode
+                                showLogin = true
                             }
                         }
-                    } else {
-                        val tvDevice = remember { isAndroidTv() }
-                        CompositionLocalProvider(LocalIsTv provides tvDevice) {
-                            MetrolistTheme {
-                                OnboardingScreen(
-                                    migration = app.legacyInstallMigration,
-                                    hasLegacyInstallationOverride = app.hadLegacyInstallationAtStartup,
-                                    onComplete = { sendCrashReports, destination ->
-                                        app.completeOnboarding(sendCrashReports)
-                                        incomingIntentState.value =
-                                            when (destination) {
-                                                OnboardingDestination.HOME -> incomingIntentState.value
-                                                OnboardingDestination.LOGIN -> Intent(ACTION_LOGIN)
-                                                OnboardingDestination.BACKUP_RESTORE -> Intent(ACTION_BACKUP_RESTORE)
-                                            }
-                                        prepareIncomingPlayback()
-                                        onboardingComplete = true
-                                    },
-                                )
+                    val player = koinInject<PlayerConnection>()
+                    OndelyaHost(
+                        player = player,
+                        incomingIntent = incomingIntentState.value,
+                        incomingPlaybackSong = incomingPlaybackSong,
+                        onLogin = openLogin,
+                        onIncomingIntentConsumed = { consumed ->
+                            if (incomingIntentState.value === consumed) {
+                                incomingIntentState.value = null
+                                setIntent(Intent(this@MainActivity, MainActivity::class.java))
                             }
+                        },
+                    )
+                    Box(Modifier.fillMaxSize().background(Color(0xFF070707))) {
+                        OndelyaWebUi(player = player, onLogin = openLogin, loginTick = loginTick)
+                        if (showLogin) {
+                            OndelyaLogin(
+                                mode = loginMode,
+                                onDone = { ok ->
+                                    showLogin = false
+                                    // Spotify et Deezer répondent à l'interface par le pont ; YouTube Music la recharge.
+                                    if (loginMode != "ytm") {
+                                        Platforms.loginPending?.complete(ok)
+                                    } else if (ok) {
+                                        loginTick += 1
+                                    }
+                                },
+                            )
                         }
                     }
                 }

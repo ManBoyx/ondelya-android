@@ -11,7 +11,7 @@ class InterfacePageTest {
     fun theInterfaceIsServedFromTheApp() {
         assertEquals("ui/index.html", bundledPath("${base}index.html?h=3"))
         assertEquals("ui/index.html", bundledPath(base))
-        assertEquals("ui/fonts/Inter-Bold.ttf", bundledPath("${base}fonts/Inter-Bold.ttf"))
+        assertEquals("ui/fonts/Inter-Bold.woff2", bundledPath("${base}fonts/Inter-Bold.woff2"))
     }
 
     @Test

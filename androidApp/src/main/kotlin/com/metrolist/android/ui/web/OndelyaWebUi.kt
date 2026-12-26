@@ -2,10 +2,9 @@
  * Ondelya (version modifiée de Metrolist, 2026)
  * Licensed under GPL-3.0 | See git history for contributors
  *
- * L'interface d'Ondelya : une page web (ui/index.html) affichée plein écran. Elle est chargée depuis
- * GitHub Pages, donc elle se met à jour sans nouvel APK, avec la copie embarquée en secours. Les
- * données et la lecture passent par cette passerelle, qui réutilise le dépôt YouTube, les paroles
- * et le lecteur de l'application.
+ * L'interface d'Ondelya : une page web (ui/index.html) affichée plein écran. Elle est lue sur le
+ * téléphone et se met à jour depuis GitHub Pages, sans nouvel APK. Les données et la lecture passent
+ * par cette passerelle, qui réutilise le dépôt YouTube, les paroles et le lecteur de l'application.
  */
 
 package com.metrolist.android.ui.web
@@ -90,6 +89,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import com.metrolist.android.LocalStartupPresentation
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -103,6 +109,7 @@ fun OndelyaWebUi(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val startup = LocalStartupPresentation.current
     val playerNow = rememberUpdatedState(player)
     var clipFull by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -134,37 +141,30 @@ fun OndelyaWebUi(
     // L'état du lecteur, seulement quand l'appli est à l'écran : en arrière-plan, la musique continue sans la page.
     LaunchedEffect(web, player, pageStarts) {
         val view = web ?: return@LaunchedEffect
-        if (pageStarts == 0) return@LaunchedEffect
+        if (pageStarts == 0 || player == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var last = ""
-            while (true) {
-                val song = player?.currentSong?.value
-                val state =
-                    JSONObject()
-                        .put("id", song?.id ?: JSONObject.NULL)
-                        .put("title", song?.title ?: "")
-                        .put("artist", song?.artists?.joinToString(", ") { it.name } ?: "")
-                        .put("artistId", song?.artists?.firstOrNull()?.id ?: "")
-                        .put("artistImg", song?.artists?.firstOrNull()?.thumbnail ?: "")
-                        .put("albumId", song?.album?.id ?: "")
-                        .put("album", song?.album?.name ?: "")
-                        .put("img", song?.thumbnail ?: "")
-                        .put("playing", player?.isPlaying?.value ?: false)
-                        .put("pos", player?.currentPosition?.value ?: 0L)
-                        .put("dur", player?.duration?.value ?: 0L)
-                        .put("shuffle", player?.shuffleModeEnabled?.value ?: false)
-                        .put("repeat", player?.repeatMode?.value ?: 0)
-                        .put("video", player?.isVideoViewerVisible?.value == true && player.isVideoModeActive.value)
-                        .put("videoBusy", player?.isVideoModeResolving?.value ?: false)
-                        .put("clip", player?.currentPlaybackResource?.value?.musicVideoId != null)
-                        .toString()
-                if (state != last) {
-                    last = state
-                    view.evaluateJavascript("window.__state&&window.__state(${forScript(state)})", null)
+            launch {
+                var last = ""
+                player.stateChanges().conflate().collect {
+                    val state = player.stateJson()
+                    val text = state.toString()
+                    if (text != last) {
+                        last = text
+                        state.put("pos", player.currentPosition.value)
+                        view.evaluateJavascript("window.__state&&window.__state(${forScript(state.toString())})", null)
+                    }
                 }
-                delay(300)
+            }
+            player.currentPosition.collect { position ->
+                view.evaluateJavascript("window.__pos&&window.__pos($position)", null)
+                delay(POSITION_STEP_MS)
             }
         }
+    }
+
+    // La recherche d'une interface plus récente attend que celle-ci soit affichée.
+    LaunchedEffect(web, pageStarts) {
+        if (pageStarts > 0) (web?.tag as? InterfacePage)?.refresh()
     }
 
     LaunchedEffect(loginTick) {
@@ -208,6 +208,7 @@ fun OndelyaWebUi(
                                 pageKey += 1
                             }
                         webViewClient = page
+                        tag = page
                         addJavascriptInterface(
                             OndelyaBridge(
                                 view = view,
@@ -216,8 +217,9 @@ fun OndelyaWebUi(
                                 onLogin = onLogin,
                                 onVideoRect = { videoRect = it },
                                 onReady = {
-                                    page.started(view)
+                                    page.started()
                                     pageStarts += 1
+                                    startup?.homeCacheReady = true
                                 },
                             ),
                             "Android",
@@ -337,6 +339,40 @@ private fun ClipOverlay(
             )
         }
     }
+}
+
+/** Tout ce qui change l'affichage du lecteur, sauf la position. */
+private fun PlayerConnection.stateChanges(): Flow<Any?> =
+    merge(
+        currentSong,
+        isPlaying,
+        duration,
+        shuffleModeEnabled,
+        repeatMode,
+        isVideoViewerVisible,
+        isVideoModeActive,
+        isVideoModeResolving,
+        currentPlaybackResource,
+    )
+
+private fun PlayerConnection.stateJson(): JSONObject {
+    val song = currentSong.value
+    return JSONObject()
+        .put("id", song?.id ?: JSONObject.NULL)
+        .put("title", song?.title ?: "")
+        .put("artist", song?.artists?.joinToString(", ") { it.name } ?: "")
+        .put("artistId", song?.artists?.firstOrNull()?.id ?: "")
+        .put("artistImg", song?.artists?.firstOrNull()?.thumbnail ?: "")
+        .put("albumId", song?.album?.id ?: "")
+        .put("album", song?.album?.name ?: "")
+        .put("img", song?.thumbnail ?: "")
+        .put("playing", isPlaying.value)
+        .put("dur", duration.value)
+        .put("shuffle", shuffleModeEnabled.value)
+        .put("repeat", repeatMode.value)
+        .put("video", isVideoViewerVisible.value && isVideoModeActive.value)
+        .put("videoBusy", isVideoModeResolving.value)
+        .put("clip", currentPlaybackResource.value?.musicVideoId != null)
 }
 
 private class OndelyaBridge(
@@ -876,7 +912,8 @@ private fun readLyrics(
 
 /**
  * Interroge toutes les sources en même temps. Elles sont lues par ordre de confiance : la première
- * qui donne des paroles synchronisées gagne, sinon on garde le premier texte trouvé.
+ * qui donne des paroles synchronisées gagne, sinon on garde le premier texte trouvé. Dès qu'une source
+ * a des paroles synchronisées, les plus lentes n'ont plus que deux secondes pour répondre.
  */
 private suspend fun lyrics(
     id: String,
@@ -885,10 +922,18 @@ private suspend fun lyrics(
     durationMs: Long?,
 ): JSONObject =
     coroutineScope {
+        val synced = CompletableDeferred<Unit>()
+        val grace =
+            async {
+                synced.await()
+                delay(LYRICS_GRACE_MS)
+                null
+            }
+
         suspend fun safe(block: suspend () -> String?): Found? =
             withTimeoutOrNull(9_000) {
                 try {
-                    readLyrics(block().orEmpty(), durationMs)
+                    readLyrics(block().orEmpty(), durationMs).also { if (it?.lines != null) synced.complete(Unit) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -902,8 +947,8 @@ private suspend fun lyrics(
                 add(
                     async(Dispatchers.IO) {
                         safe {
-                            val (synced, simple) = Platforms.lyricsLookup(title, artist, durationMs?.div(1000))
-                            synced.ifBlank { simple }
+                            val (timed, simple) = Platforms.lyricsLookup(title, artist, durationMs?.div(1000))
+                            timed.ifBlank { simple }
                         }
                     },
                 )
@@ -925,7 +970,12 @@ private suspend fun lyrics(
         var plain = ""
         var lines: JSONArray? = null
         for (source in sources) {
-            val found = source.await() ?: continue
+            // select préfère la première réponse prête : une source déjà arrivée est toujours lue.
+            val found =
+                select<Found?> {
+                    source.onAwait { it }
+                    grace.onAwait { it }
+                } ?: continue
             if (found.lines != null) {
                 lines = found.lines
                 break
@@ -933,6 +983,7 @@ private suspend fun lyrics(
             if (plain.isBlank()) plain = found.plain
         }
         sources.forEach { it.cancel() }
+        grace.cancel()
         JSONObject().put("plain", plain).put("lines", lines ?: JSONArray())
     }
 
@@ -1039,11 +1090,11 @@ private suspend fun resolveWanted(wanted: Wanted): JSONObject {
     val tracks = wanted.tracks
     if (tracks.isEmpty()) return JSONObject().put("error", "Aucun titre dans cette liste")
     val repo = GlobalYouTubeRepository.instance
+    // Six recherches à la fois, sans qu'un titre lent fasse attendre les cinq autres.
+    val slots = Semaphore(6)
     val found =
         coroutineScope {
-            tracks.chunked(6).flatMap { chunk ->
-                chunk.map { (title, artist) -> async { findSong(repo, title, artist) } }.awaitAll()
-            }
+            tracks.map { (title, artist) -> async { slots.withPermit { findSong(repo, title, artist) } } }.awaitAll()
         }
     val missed = tracks.zip(found).filter { it.second == null }.map { (w, _) -> if (w.second.isBlank()) w.first else "${w.first} — ${w.second}" }
     return JSONObject()
@@ -1083,6 +1134,10 @@ private suspend fun findSong(
 }
 
 private const val QUEUE_LIMIT = 10
+private const val POSITION_STEP_MS = 300L
+
+/** Le temps laissé à une source plus sûre quand une autre a déjà des paroles synchronisées. */
+private const val LYRICS_GRACE_MS = 2_000L
 
 private fun songFrom(o: JSONObject) =
     SongItem(

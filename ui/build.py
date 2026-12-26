@@ -4,6 +4,8 @@ Usage : python3 ui/build.py          écrit androidApp/src/main/assets/ui, publi
         python3 ui/build.py --check  vérifie seulement que la page livrée correspond au modèle
 
 On modifie ui/app.template.html, jamais index.html : le prochain assemblage l'effacerait.
+Pour publier un changement, augmente ui/VERSION : l'appli ne prend une page en ligne que si son numéro est
+plus grand que celui de la sienne. Revenir en arrière demande donc aussi un numéro plus grand.
 Les icônes (Lucide, licence ISC) sont dans ui/icons.json. Les polices restent dans le dossier de sortie.
 """
 import json
@@ -19,7 +21,9 @@ icons = json.loads((root / 'ui' / 'icons.json').read_text(encoding='utf-8'))
 page = (root / 'ui' / 'app.template.html').read_text(encoding='utf-8')
 page = re.sub(r'__ICON:([a-z0-9-]+)__', lambda m: f'<span class="i">{icons[m.group(1)]}</span>', page)
 page = page.replace('__ICONS__', json.dumps(icons))
-version = json.dumps({'ui': (root / 'ui' / 'VERSION').read_text(encoding='utf-8').strip()}, separators=(',', ':')) + '\n'
+number = (root / 'ui' / 'VERSION').read_text(encoding='utf-8').strip()
+page = page.replace('__UI_VERSION__', number)
+version = json.dumps({'ui': number}, separators=(',', ':')) + '\n'
 
 if '--check' in sys.argv:
     stale = [name for name, text in (('index.html', page), ('version.json', version)) if (out / name).read_text(encoding='utf-8') != text]

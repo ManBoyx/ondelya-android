@@ -8,23 +8,25 @@ package com.metrolist.android.ui.web
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
 import android.net.Uri
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import timber.log.Timber
+import java.io.File
 import java.io.IOException
 
-/** Où l'interface est publiée. La copie embarquée sert quand la page ne se charge pas. */
-private const val UI_BASE = "https://gabter38.github.io/ondelya-android/"
+/** Où l'interface est publiée, et l'adresse sous laquelle l'appli la sert. */
+internal const val UI_BASE = "https://gabter38.github.io/ondelya-android/"
 private const val READY_TIMEOUT_MS = 12_000L
 
 private val TYPES =
-    mapOf("html" to "text/html", "json" to "application/json", "ttf" to "font/ttf", "png" to "image/png")
+    mapOf("html" to "text/html", "json" to "application/json", "woff2" to "font/woff2", "png" to "image/png")
 
 /** Le fichier embarqué qui remplace cette adresse, ou null si elle ne fait pas partie de l'interface. */
 internal fun bundledPath(url: String): String? {
@@ -44,54 +46,45 @@ internal fun bundledPath(url: String): String? {
  * La passerelle donne accès au compte et au lecteur : seule l'interface d'Ondelya a le droit de
  * s'afficher ici, tout autre lien s'ouvre dans le navigateur.
  *
- * La copie embarquée est servie sous la même adresse que la page en ligne. Le navigateur y voit une
- * seule et même page, donc les titres likés et les playlists restent là quand on passe de l'une à l'autre.
+ * La page est lue sur le téléphone (voir InterfaceStore) mais servie sous l'adresse de la page en ligne :
+ * le navigateur y voit une seule et même page, donc les titres likés et les playlists restent là.
  */
 internal class InterfacePage(
     private val context: Context,
     private val onGone: () -> Unit,
 ) : WebViewClient() {
-    private val prefs = context.getSharedPreferences("ondelya_ui", Context.MODE_PRIVATE)
+    private val store = InterfaceStore(context.applicationContext)
 
+    /** La page téléchargée en cours d'affichage, ou null quand c'est celle de l'APK. */
     @Volatile
-    private var bundled = false
+    private var downloaded: File? = null
     private var ready = false
-    private var address = ""
 
     fun open(view: WebView) {
-        val online = context.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
-        val cached = prefs.getString("url", null)?.takeIf { it.startsWith(UI_BASE) }
-        // Hors connexion, la dernière page affichée est relue depuis le cache ; à défaut, la copie embarquée.
-        when {
-            online -> {
-                address = "${UI_BASE}index.html?h=${System.currentTimeMillis() / 600_000}"
-            }
-
-            cached != null -> {
-                address = cached
-                view.settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
-            }
-
-            else -> {
-                openBundled(view)
-                return
-            }
-        }
-        view.loadUrl(address)
+        downloaded = store.downloaded()
+        view.loadUrl("${UI_BASE}index.html")
         view.postDelayed({ if (!ready) openBundled(view) }, READY_TIMEOUT_MS)
     }
 
-    /** L'interface a démarré jusqu'au bout. Seule une page qui marche est gardée pour le mode sans connexion. */
-    fun started(view: WebView) {
+    /** L'interface a démarré jusqu'au bout. */
+    fun started() {
         ready = true
-        view.settings.cacheMode = WebSettings.LOAD_DEFAULT
-        if (!bundled) prefs.edit().putString("url", address).apply()
     }
 
+    /** Cherche une interface plus récente pour le prochain lancement. */
+    suspend fun refresh() =
+        withContext(Dispatchers.IO) {
+            try {
+                store.refresh()
+            } catch (error: IOException) {
+                Timber.d(error, "Pas de nouvelle interface")
+            }
+        }
+
     private fun openBundled(view: WebView) {
-        if (bundled) return
-        bundled = true
-        view.settings.cacheMode = WebSettings.LOAD_DEFAULT
+        val broken = downloaded ?: return
+        downloaded = null
+        store.reject(broken)
         view.loadUrl("${UI_BASE}index.html")
     }
 
@@ -99,11 +92,12 @@ internal class InterfacePage(
         view: WebView,
         request: WebResourceRequest,
     ): WebResourceResponse? {
-        if (!bundled) return null
         val path = bundledPath(request.url.toString()) ?: return null
         return try {
-            WebResourceResponse(TYPES[path.substringAfterLast('.')], "utf-8", context.assets.open(path))
+            val page = downloaded.takeIf { path == "ui/index.html" }
+            WebResourceResponse(TYPES[path.substringAfterLast('.')], "utf-8", page?.inputStream() ?: store.openBundled(path))
         } catch (_: IOException) {
+            // Un fichier que seule la page en ligne connaît : il vient alors du réseau.
             null
         }
     }
