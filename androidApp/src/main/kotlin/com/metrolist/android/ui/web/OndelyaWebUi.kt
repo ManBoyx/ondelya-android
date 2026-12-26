@@ -156,6 +156,7 @@ fun OndelyaWebUi(
                         .put("repeat", player?.repeatMode?.value ?: 0)
                         .put("video", player?.isVideoViewerVisible?.value == true && player.isVideoModeActive.value)
                         .put("videoBusy", player?.isVideoModeResolving?.value ?: false)
+                        .put("clip", player?.currentPlaybackResource?.value?.musicVideoId != null)
                         .toString()
                 if (state != last) {
                     last = state
